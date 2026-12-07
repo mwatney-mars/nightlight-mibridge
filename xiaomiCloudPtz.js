@@ -166,12 +166,13 @@ export function createXiaomiCloudPtz({ dataDir }) {
 
     if (verify && pendingLogin?.notificationUrl) {
       // 2FA ticket verification
-      const { notificationUrl, deviceId, cookies, savedRegion } = pendingLogin;
-      const u = new URL(notificationUrl);
+      const { deviceId, cookies, savedRegion, verifyType } = pendingLogin;
       const identitySession = cookies.identity_session || '';
+      const endpoint = verifyType === 'phone' ? 'verifyPhone' : 'verifyEmail';
+      const flag = verifyType === 'phone' ? '4' : '8';
       const ticketRes = await fetch(
-        `https://account.xiaomi.com/identity/auth/verifyEmail?${new URLSearchParams({
-          _flag: '8',
+        `https://account.xiaomi.com/identity/auth/${endpoint}?${new URLSearchParams({
+          _flag: flag,
           _json: 'true',
           ticket: verify,
           trust: 'true',
@@ -290,15 +291,63 @@ export function createXiaomiCloudPtz({ dataDir }) {
     }
 
     if (d2.notificationUrl) {
+      // Step 2a: Follow notificationUrl to obtain identity_session cookie
+      const notifRes = await fetch(d2.notificationUrl, {
+        redirect: 'manual',
+        headers: {
+          'User-Agent': USER_AGENT,
+          Cookie: Object.entries(ctx.cookies).map(([k, v]) => `${k}=${v}`).join('; '),
+        },
+      });
+      const notifCookies = { ...ctx.cookies, ...extractCookies(notifRes) };
+      const identitySession = notifCookies.identity_session || '';
+
+      // Step 2b: Query available 2FA options & trigger sendEmailTicket / sendPhoneTicket
+      const listRes = await fetch(
+        `https://account.xiaomi.com/identity/list?sid=xiaomiio&_json=true&_dc=${Date.now()}`,
+        {
+          headers: {
+            'User-Agent': USER_AGENT,
+            Cookie: `identity_session=${identitySession}; deviceId=${ctx.deviceId}`,
+          },
+        }
+      );
+      const listData = parseXiaomiJson(await listRes.text());
+      const options = Array.isArray(listData.options) ? listData.options : [];
+      const useEmail = options.includes(8) || !options.includes(4);
+      const sendEndpoint = useEmail ? 'sendEmailTicket' : 'sendPhoneTicket';
+      const flag = useEmail ? '8' : '4';
+
+      const sendRes = await fetch(
+        `https://account.xiaomi.com/identity/auth/${sendEndpoint}?${new URLSearchParams({
+          _flag: flag,
+          _json: 'true',
+          _dc: String(Date.now()),
+        })}`,
+        {
+          method: 'POST',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Cookie: `identity_session=${identitySession}; deviceId=${ctx.deviceId}`,
+          },
+        }
+      );
+      const sendData = parseXiaomiJson(await sendRes.text());
+      if (sendData.code !== 0) {
+        throw new Error(sendData.desc || `Failed to send 2FA code (${sendEndpoint} code ${sendData.code})`);
+      }
+
       pendingLogin = {
         ...ctx,
+        cookies: notifCookies,
         notificationUrl: d2.notificationUrl,
         userId: d2.userId,
         ssecurity: d2.ssecurity,
+        verifyType: useEmail ? 'email' : 'phone',
       };
       return {
         step: 'verify',
-        verifyLabel: 'Email / Phone 2FA verification',
+        verifyLabel: sendData.email || sendData.phone || (useEmail ? 'Email 2FA' : 'SMS 2FA'),
       };
     }
 
