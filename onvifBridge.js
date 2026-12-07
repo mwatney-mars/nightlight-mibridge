@@ -55,6 +55,7 @@ function soapEnvelope(bodyXml) {
 <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
   xmlns:tds="http://www.onvif.org/ver10/device/wsdl"
   xmlns:trt="http://www.onvif.org/ver10/media/wsdl"
+  xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"
   xmlns:tt="http://www.onvif.org/ver10/schema"
   xmlns:ter="http://www.onvif.org/ver10/error">
   <s:Body>${bodyXml}</s:Body>
@@ -79,7 +80,17 @@ function detectAction(soapBody) {
   return '';
 }
 
-function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort }) {
+function parsePanTilt(soapBody) {
+  const m = /<(?:\w+:)?PanTilt[^>]*\bx="([^"]+)"[^>]*\by="([^"]+)"/i.exec(soapBody)
+    || /<(?:\w+:)?PanTilt[^>]*\by="([^"]+)"[^>]*\bx="([^"]+)"/i.exec(soapBody);
+  if (!m) return { pan: 0, tilt: 0 };
+  const isYFirst = /<(?:\w+:)?PanTilt[^>]*\by="/i.test(m[0]) && m[0].indexOf('y=') < m[0].indexOf('x=');
+  const pan = Number(isYFirst ? m[2] : m[1]) || 0;
+  const tilt = Number(isYFirst ? m[1] : m[2]) || 0;
+  return { pan, tilt };
+}
+
+function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort, ptzEnabled }) {
   const baseUrl = `http://${host}:${port}`;
   const safeName = escapeXml(streamName);
 
@@ -128,6 +139,7 @@ function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort }) {
                   <tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP>
                 </tt:StreamingCapabilities>
               </tt:Media>
+              ${ptzEnabled ? `<tt:PTZ><tt:XAddr>${escapeXml(baseUrl)}/onvif/ptz_service</tt:XAddr></tt:PTZ>` : ''}
             </tds:Capabilities>
           </tds:GetCapabilitiesResponse>`),
       };
@@ -147,6 +159,11 @@ function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort }) {
               <tds:XAddr>${escapeXml(baseUrl)}/onvif/media_service</tds:XAddr>
               <tds:Version><tt:Major>2</tt:Major><tt:Minor>0</tt:Minor></tds:Version>
             </tds:Service>
+            ${ptzEnabled ? `<tds:Service>
+              <tds:Namespace>http://www.onvif.org/ver20/ptz/wsdl</tds:Namespace>
+              <tds:XAddr>${escapeXml(baseUrl)}/onvif/ptz_service</tt:XAddr>
+              <tds:Version><tt:Major>2</tt:Major><tt:Minor>0</tt:Minor></tds:Version>
+            </tds:Service>` : ''}
           </tds:GetServicesResponse>`),
       };
 
@@ -186,6 +203,11 @@ function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort }) {
                 </tt:Resolution>
                 <tt:Quality>5</tt:Quality>
               </tt:VideoEncoderConfiguration>
+              ${ptzEnabled ? `<tt:PTZConfiguration token="ptz_1">
+                <tt:Name>PTZ</tt:Name>
+                <tt:UseCount>1</tt:UseCount>
+                <tt:NodeToken>ptz_node_1</tt:NodeToken>
+              </tt:PTZConfiguration>` : ''}
             </trt:Profiles>
           </trt:GetProfilesResponse>`),
       };
@@ -219,6 +241,55 @@ function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort }) {
         xml: soapFault('ter:ActionNotSupported', 'Events not supported'),
       };
 
+    case 'GetNodes':
+      if (!ptzEnabled) {
+        return { status: 500, xml: soapFault('ter:ActionNotSupported', 'PTZ not enabled') };
+      }
+      return {
+        status: 200,
+        xml: soapEnvelope(`
+          <tptz:GetNodesResponse>
+            <tptz:PTZNode token="ptz_node_1">
+              <tt:Name>XiaomiPTZ</tt:Name>
+              <tt:SupportedPTZSpaces>
+                <tt:RelativePanTiltTranslationSpace>
+                  <tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace</tt:URI>
+                  <tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange>
+                  <tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange>
+                </tt:RelativePanTiltTranslationSpace>
+                <tt:ContinuousPanTiltVelocitySpace>
+                  <tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</tt:URI>
+                  <tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange>
+                  <tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange>
+                </tt:ContinuousPanTiltVelocitySpace>
+              </tt:SupportedPTZSpaces>
+              <tt:MaximumNumberOfPresets>0</tt:MaximumNumberOfPresets>
+              <tt:HomeSupported>false</tt:HomeSupported>
+            </tptz:PTZNode>
+          </tptz:GetNodesResponse>`),
+      };
+
+    case 'GetStatus':
+      return {
+        status: 200,
+        xml: soapEnvelope(`
+          <tptz:GetStatusResponse>
+            <tptz:PTZStatus>
+              <tt:Position><tt:PanTilt x="0" y="0"/></tt:Position>
+              <tt:MoveStatus><tt:PanTilt>IDLE</tt:PanTilt></tt:MoveStatus>
+            </tptz:PTZStatus>
+          </tptz:GetStatusResponse>`),
+      };
+
+    case 'RelativeMove':
+      return { status: 200, xml: soapEnvelope('<tptz:RelativeMoveResponse/>') };
+
+    case 'ContinuousMove':
+      return { status: 200, xml: soapEnvelope('<tptz:ContinuousMoveResponse/>') };
+
+    case 'Stop':
+      return { status: 200, xml: soapEnvelope('<tptz:StopResponse/>') };
+
     default:
       return {
         status: 500,
@@ -227,14 +298,39 @@ function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort }) {
   }
 }
 
+function extractXiaomiMeta(streamsMap, streamName) {
+  const candidates = [streamName, `${streamName}_raw`];
+  for (const key of candidates) {
+    const entry = streamsMap?.[key];
+    const producers = Array.isArray(entry?.producers) ? entry.producers : [];
+    for (const p of producers) {
+      const urlStr = typeof p === 'string' ? p : p?.url || '';
+      if (urlStr.includes('xiaomi://')) {
+        try {
+          const u = new URL(urlStr.replace('xiaomi://', 'http://'));
+          const did = u.searchParams.get('did') || null;
+          const model = u.searchParams.get('model') || null;
+          const region = u.password || 'de';
+          if (did) return { did, model, region };
+        } catch {
+          // ignore malformed url
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function createOnvifBridge({
   go2rtcUrl = DEFAULT_GO2RTC_URL,
   rtspPort = DEFAULT_RTSP_PORT,
   onvifBasePort = DEFAULT_ONVIF_BASE_PORT,
   enabled = ONVIF_ENABLED,
   discoveryEnabled = WS_DISCOVERY_ENABLED,
+  onPtzCommand = null,
+  isPtzReady = () => false,
 } = {}) {
-  // Map<streamName, { port, server }>
+  // Map<streamName, { port, server, meta }>
   const streamServers = new Map();
   let nextPort = onvifBasePort;
   let pollTimer = null;
@@ -250,8 +346,12 @@ export function createOnvifBridge({
     return candidate;
   };
 
-  const startStreamServer = (streamName) => {
-    if (!enabled || streamServers.has(streamName)) return;
+  const startStreamServer = (streamName, meta = null) => {
+    if (!enabled) return;
+    if (streamServers.has(streamName)) {
+      if (meta) streamServers.get(streamName).meta = meta;
+      return;
+    }
     const port = getPortForStream(streamName);
 
     const server = http.createServer((req, res) => {
@@ -269,12 +369,32 @@ export function createOnvifBridge({
       req.on('end', () => {
         const action = detectAction(body);
         const { host } = parseHostHeader(req.headers.host, port);
+        const currentMeta = streamServers.get(streamName)?.meta;
+        const ptzEnabled = !!(onPtzCommand && currentMeta?.did && isPtzReady());
+
+        if (ptzEnabled && (action === 'RelativeMove' || action === 'ContinuousMove' || action === 'Stop')) {
+          const { pan, tilt } = action === 'Stop' ? { pan: 0, tilt: 0 } : parsePanTilt(body);
+          const mode = action === 'Stop' ? 'stop' : action === 'ContinuousMove' ? 'continuous' : 'relative';
+          Promise.resolve(
+            onPtzCommand({
+              streamName,
+              did: currentMeta.did,
+              region: currentMeta.region,
+              model: currentMeta.model,
+              pan,
+              tilt,
+              mode,
+            })
+          ).catch((err) => console.warn(`[ONVIF-PTZ] ${action} failed for "${streamName}":`, err.message));
+        }
+
         const { status, xml } = buildOnvifXmlResponse({
           action,
           streamName,
           host,
           port,
           rtspPort,
+          ptzEnabled,
         });
         res.writeHead(status, {
           'Content-Type': 'application/soap+xml; charset=utf-8',
@@ -291,7 +411,7 @@ export function createOnvifBridge({
       console.log(`[ONVIF] Stream "${streamName}" exposed at http://0.0.0.0:${port}/onvif/device_service -> rtsp://<host>:${rtspPort}/${streamName}`);
     });
 
-    streamServers.set(streamName, { port, server });
+    streamServers.set(streamName, { port, server, meta });
   };
 
   const stopStreamServer = (streamName) => {
@@ -314,9 +434,8 @@ export function createOnvifBridge({
       );
 
       for (const name of activeNames) {
-        if (!streamServers.has(name)) {
-          startStreamServer(name);
-        }
+        const meta = extractXiaomiMeta(data, name);
+        startStreamServer(name, meta);
       }
       for (const name of [...streamServers.keys()]) {
         if (!activeNames.has(name)) {
@@ -420,13 +539,16 @@ export function createOnvifBridge({
 
   const getStatus = (requestHost) => {
     const { host } = parseHostHeader(requestHost, null);
-    const streams = [...streamServers.entries()].map(([name, { port }]) => ({
+    const streams = [...streamServers.entries()].map(([name, { port, meta }]) => ({
       name,
       rtspUrl: `rtsp://${host}:${rtspPort}/${encodeURIComponent(name)}`,
       rtspPort,
       rtspPath: `/${encodeURIComponent(name)}`,
       onvifPort: port,
       onvifUrl: `http://${host}:${port}/onvif/device_service`,
+      did: meta?.did || null,
+      region: meta?.region || null,
+      ptzEnabled: !!(onPtzCommand && meta?.did && isPtzReady()),
     }));
     return {
       rtspPort,

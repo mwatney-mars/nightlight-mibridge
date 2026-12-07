@@ -18,7 +18,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 # Copy server code and the compiled frontend dist assets
-COPY server.js onvifBridge.js ./
+COPY server.js onvifBridge.js xiaomiCloudPtz.js ./
 COPY --from=builder /app/dist ./dist
 
 # Copy the statically-linked go2rtc binary and ensure executable permissions

@@ -11,7 +11,11 @@ import {
   X,
   Eye,
   EyeOff,
-  Radio
+  Radio,
+  ArrowUp,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight
 } from 'lucide-react';
 
 const REGIONS = [
@@ -45,6 +49,13 @@ export default function App() {
 
   const [toast, setToast] = useState(null);
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [showPtzModal, setShowPtzModal] = useState(false);
+  const [ptzStep, setPtzStep] = useState('credentials');
+  const [ptzCaptchaImg, setPtzCaptchaImg] = useState('');
+  const [ptzCaptchaCode, setPtzCaptchaCode] = useState('');
+  const [ptzVerifyLabel, setPtzVerifyLabel] = useState('');
+  const [ptzVerifyCode, setPtzVerifyCode] = useState('');
+  const [submittingPtz, setSubmittingPtz] = useState(false);
 
   // Admin auth
   const [authToken, setAuthToken] = useState(localStorage.getItem('micamera_admin_token') || '');
@@ -347,6 +358,50 @@ export default function App() {
     });
   };
 
+  const submitPtzLogin = async (payload) => {
+    setSubmittingPtz(true);
+    try {
+      const res = await fetch('/api/ptz/login', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify(data.error || 'PTZ login failed', 'error');
+        return;
+      }
+      if (data.step === 'captcha') {
+        setPtzCaptchaImg(data.captcha);
+        setPtzCaptchaCode('');
+        setPtzStep('captcha');
+      } else if (data.step === 'verify') {
+        setPtzVerifyLabel(data.verifyLabel || '2FA code');
+        setPtzVerifyCode('');
+        setPtzStep('verify');
+      } else if (data.ok) {
+        notify('Xiaomi Cloud PTZ enabled');
+        setShowPtzModal(false);
+        setPtzStep('credentials');
+        await fetchAll();
+      }
+    } catch {
+      notify('Network error during PTZ login', 'error');
+    } finally {
+      setSubmittingPtz(false);
+    }
+  };
+
+  const testPtzMove = async (s, pan, tilt) => {
+    const res = await fetch('/api/ptz/move', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ did: s.did, region: s.region, pan, tilt, mode: 'relative' }),
+    });
+    const data = await res.json();
+    if (!res.ok) notify(data.error || 'PTZ move failed', 'error');
+  };
+
   if (authLoading) {
     return <div className="page"><div className="empty">Loading…</div></div>;
   }
@@ -395,6 +450,23 @@ export default function App() {
           <span className={`pill ${publishedStreams.length ? 'pill-ok' : ''}`}>
             {publishedStreams.length} active · RTSP :{nightlightInfo?.rtspPort || 8555}
           </span>
+          {nightlightInfo?.ptz?.configured ? (
+            <button
+              className="btn"
+              onClick={async () => {
+                await fetch('/api/ptz/logout', { method: 'POST', headers: authHeaders() });
+                notify('PTZ session cleared');
+                await fetchAll();
+              }}
+              title="PTZ enabled — click to disconnect"
+            >
+              <span className="pill pill-ok" style={{ border: 'none', padding: 0 }}>PTZ Ready</span>
+            </button>
+          ) : (
+            <button className="btn" onClick={() => setShowPtzModal(true)}>
+              Enable PTZ
+            </button>
+          )}
           <button className="btn btn-primary" onClick={() => setShowLoginModal(true)}>
             <Plus size={15} /> Connect Xiaomi
           </button>
@@ -433,7 +505,10 @@ export default function App() {
                 <div className="stream-top">
                   <div>
                     <div className="stream-name">{s.name}</div>
-                    <span className="pill pill-ok" style={{ display: 'inline-block', marginTop: 4 }}>ONVIF + RTSP</span>
+                    <div className="actions" style={{ marginTop: 4 }}>
+                      <span className="pill pill-ok">ONVIF + RTSP</span>
+                      {s.ptzEnabled && <span className="pill pill-ok">PTZ</span>}
+                    </div>
                   </div>
                   <div className="actions">
                     <button
@@ -477,6 +552,15 @@ export default function App() {
                     <Copy size={13} />
                   </button>
                 </div>
+
+                {s.ptzEnabled && (
+                  <div className="actions" style={{ justifyContent: 'center', paddingTop: 4 }}>
+                    <button className="btn btn-sm" onClick={() => testPtzMove(s, -1, 0)} title="Pan Left"><ArrowLeft size={13} /></button>
+                    <button className="btn btn-sm" onClick={() => testPtzMove(s, 0, 1)} title="Tilt Up"><ArrowUp size={13} /></button>
+                    <button className="btn btn-sm" onClick={() => testPtzMove(s, 0, -1)} title="Tilt Down"><ArrowDown size={13} /></button>
+                    <button className="btn btn-sm" onClick={() => testPtzMove(s, 1, 0)} title="Pan Right"><ArrowRight size={13} /></button>
+                  </div>
+                )}
 
                 {previewStream === s.name && (
                   <div className="preview-box">
@@ -693,6 +777,105 @@ export default function App() {
                 />
                 <button className="btn btn-primary" disabled={submittingLogin} type="submit">
                   {submittingLogin ? 'Verifying…' : 'Verify Code'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showPtzModal && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <div className="card-header">
+              <h3 className="card-title">Enable Xiaomi Cloud PTZ</h3>
+              <button className="copy-btn" onClick={() => { setShowPtzModal(false); setPtzStep('credentials'); }}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="muted">
+              Signs into Xiaomi Cloud so ONVIF PTZ commands from Nightlight can rotate your camera.
+            </div>
+            {ptzStep === 'credentials' && (
+              <form
+                style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitPtzLogin({ username, password, region: selectedRegion });
+                }}
+              >
+                <input
+                  className="input"
+                  placeholder="Xiaomi ID / Email / Phone"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  required
+                />
+                <input
+                  type="password"
+                  className="input"
+                  placeholder="Password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+                <select
+                  className="select"
+                  value={selectedRegion}
+                  onChange={(e) => setSelectedRegion(e.target.value)}
+                >
+                  {REGIONS.map((r) => (
+                    <option key={r.value} value={r.value}>{r.label}</option>
+                  ))}
+                </select>
+                <button className="btn btn-primary" disabled={submittingPtz} type="submit">
+                  {submittingPtz ? 'Signing in…' : 'Enable PTZ'}
+                </button>
+              </form>
+            )}
+            {ptzStep === 'captcha' && (
+              <form
+                style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitPtzLogin({ captcha: ptzCaptchaCode });
+                }}
+              >
+                {ptzCaptchaImg && (
+                  <img src={ptzCaptchaImg} alt="Captcha" style={{ borderRadius: 8, background: '#fff', maxWidth: '100%' }} />
+                )}
+                <input
+                  className="input"
+                  placeholder="Enter captcha"
+                  value={ptzCaptchaCode}
+                  onChange={(e) => setPtzCaptchaCode(e.target.value)}
+                  autoFocus
+                  required
+                />
+                <button className="btn btn-primary" disabled={submittingPtz} type="submit">
+                  {submittingPtz ? 'Verifying…' : 'Verify Captcha'}
+                </button>
+              </form>
+            )}
+            {ptzStep === 'verify' && (
+              <form
+                style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitPtzLogin({ verify: ptzVerifyCode });
+                }}
+              >
+                <div className="muted">Enter 2FA code ({ptzVerifyLabel})</div>
+                <input
+                  className="input"
+                  placeholder="6-digit code"
+                  value={ptzVerifyCode}
+                  onChange={(e) => setPtzVerifyCode(e.target.value)}
+                  autoFocus
+                  required
+                />
+                <button className="btn btn-primary" disabled={submittingPtz} type="submit">
+                  {submittingPtz ? 'Verifying…' : 'Verify Code'}
                 </button>
               </form>
             )}
