@@ -166,24 +166,27 @@ export function createXiaomiCloudPtz({ dataDir }) {
 
     if (verify && pendingLogin?.notificationUrl) {
       // 2FA ticket verification
-      const { deviceId, cookies, savedRegion, verifyType } = pendingLogin;
+      const { deviceId, cookies, savedRegion, verifyType, notificationUrl } = pendingLogin;
       const identitySession = cookies.identity_session || '';
       const endpoint = verifyType === 'phone' ? 'verifyPhone' : 'verifyEmail';
       const flag = verifyType === 'phone' ? '4' : '8';
       const ticketRes = await fetch(
-        `https://account.xiaomi.com/identity/auth/${endpoint}?${new URLSearchParams({
-          _flag: flag,
-          _json: 'true',
-          ticket: verify,
-          trust: 'true',
-          _dc: String(Date.now()),
-        })}`,
+        `https://account.xiaomi.com/identity/auth/${endpoint}`,
         {
           method: 'POST',
           headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': USER_AGENT,
+            Referer: notificationUrl,
             Cookie: `identity_session=${identitySession}; deviceId=${deviceId}`,
           },
+          body: new URLSearchParams({
+            _flag: flag,
+            _json: 'true',
+            ticket: verify,
+            trust: 'true',
+            _dc: String(Date.now()),
+          }).toString(),
         }
       );
       const tData = parseXiaomiJson(await ticketRes.text());
@@ -319,21 +322,27 @@ export function createXiaomiCloudPtz({ dataDir }) {
       const flag = useEmail ? '8' : '4';
 
       const sendRes = await fetch(
-        `https://account.xiaomi.com/identity/auth/${sendEndpoint}?${new URLSearchParams({
-          _flag: flag,
-          _json: 'true',
-          _dc: String(Date.now()),
-        })}`,
+        `https://account.xiaomi.com/identity/auth/${sendEndpoint}`,
         {
           method: 'POST',
           headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': USER_AGENT,
+            Referer: d2.notificationUrl,
             Cookie: `identity_session=${identitySession}; deviceId=${ctx.deviceId}`,
           },
+          body: new URLSearchParams({
+            _flag: flag,
+            retry: '0',
+            icode: '',
+            _json: 'true',
+            _dc: String(Date.now()),
+          }).toString(),
         }
       );
       const sendData = parseXiaomiJson(await sendRes.text());
       if (sendData.code !== 0) {
+        console.error('[PTZ-2FA] listData:', JSON.stringify(listData), 'sendData:', JSON.stringify(sendData));
         throw new Error(sendData.desc || `Failed to send 2FA code (${sendEndpoint} code ${sendData.code})`);
       }
 
