@@ -296,81 +296,65 @@ export function createXiaomiCloudPtz({ dataDir }) {
     }
 
     if (d2.notificationUrl) {
-      const notifUrlObj = new URL(d2.notificationUrl);
-      const context = notifUrlObj.searchParams.get('context') || '';
-
-      // Step 2a: Follow notificationUrl to obtain identity_session cookie
-      const notifRes = await fetch(d2.notificationUrl, {
-        redirect: 'manual',
-        headers: {
-          'User-Agent': USER_AGENT,
-          Cookie: Object.entries(ctx.cookies).map(([k, v]) => `${k}=${v}`).join('; '),
-        },
+      const listUrl = d2.notificationUrl.replace('/fe/service/identity/authStart', '/identity/list');
+      const listRes = await fetch(listUrl, {
+        headers: { 'User-Agent': USER_AGENT },
       });
-      const notifCookies = { ...ctx.cookies, ...extractCookies(notifRes), deviceId: ctx.deviceId };
-      const cookieHeader = Object.entries(notifCookies).map(([k, v]) => `${k}=${v}`).join('; ');
+      const listCookies = extractCookies(listRes);
+      const identitySession = listCookies.identity_session || '';
+      const listData = parseXiaomiJson(await listRes.text());
+      const flag = String(listData.flag || 8);
+      if (flag !== '4' && flag !== '8') {
+        throw new Error(`Unsupported 2FA flag: ${flag}`);
+      }
+      const verifyName = flag === '4' ? 'Phone' : 'Email';
 
-      // Step 2b: Query available 2FA options & trigger sendEmailTicket / sendPhoneTicket
-      const listRes = await fetch(
-        `https://account.xiaomi.com/identity/list?${new URLSearchParams({
-          sid: 'xiaomiio',
-          context,
-          _json: 'true',
-          _dc: String(Date.now()),
-        })}`,
+      // Step 2a: Initialize verification session & get masked email/phone
+      const preRes = await fetch(
+        `https://account.xiaomi.com/identity/auth/verify${verifyName}?_flag=${flag}&_json=true`,
         {
           headers: {
             'User-Agent': USER_AGENT,
-            Referer: d2.notificationUrl,
-            Cookie: cookieHeader,
+            Cookie: `identity_session=${identitySession}`,
           },
         }
       );
-      const listData = parseXiaomiJson(await listRes.text());
-      const options = Array.isArray(listData.options) ? listData.options : [];
-      const useEmail = options.includes(8) || !options.includes(4);
-      const sendEndpoint = useEmail ? 'sendEmailTicket' : 'sendPhoneTicket';
-      const flag = useEmail ? '8' : '4';
+      const preData = parseXiaomiJson(await preRes.text());
 
+      // Step 2b: Trigger sendEmailTicket / sendPhoneTicket (exact go2rtc form params)
       const sendRes = await fetch(
-        `https://account.xiaomi.com/identity/auth/${sendEndpoint}`,
+        `https://account.xiaomi.com/identity/auth/send${verifyName}Ticket`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': USER_AGENT,
-            Referer: d2.notificationUrl,
-            Cookie: cookieHeader,
+            Cookie: `identity_session=${identitySession}`,
           },
           body: new URLSearchParams({
-            _flag: flag,
-            sid: 'xiaomiio',
-            context,
-            retry: '0',
-            icode: '',
             _json: 'true',
-            _dc: String(Date.now()),
+            icode: '',
+            retry: '0',
           }).toString(),
         }
       );
       const sendData = parseXiaomiJson(await sendRes.text());
       if (sendData.code !== 0) {
-        console.error('[PTZ-2FA] listData:', JSON.stringify(listData), 'sendData:', JSON.stringify(sendData));
-        throw new Error(sendData.desc || `Failed to send 2FA code (${sendEndpoint} code ${sendData.code})`);
+        console.error('[PTZ-2FA] listData:', JSON.stringify(listData), 'preData:', JSON.stringify(preData), 'sendData:', JSON.stringify(sendData));
+        throw new Error(sendData.desc || `Failed to send 2FA code (code ${sendData.code})`);
       }
 
       pendingLogin = {
         ...ctx,
-        cookies: notifCookies,
+        cookies: { ...ctx.cookies, identity_session: identitySession },
         notificationUrl: d2.notificationUrl,
-        context,
         userId: d2.userId,
         ssecurity: d2.ssecurity,
-        verifyType: useEmail ? 'email' : 'phone',
+        verifyType: flag === '4' ? 'phone' : 'email',
       };
       return {
         step: 'verify',
-        verifyLabel: sendData.email || sendData.phone || (useEmail ? 'Email 2FA' : 'SMS 2FA'),
+        verifyLabel: preData.maskedEmail || preData.maskedPhone || (flag === '4' ? 'SMS 2FA' : 'Email 2FA'),
       };
     }
 
