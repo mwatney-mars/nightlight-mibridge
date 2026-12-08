@@ -166,7 +166,7 @@ export function createXiaomiCloudPtz({ dataDir }) {
 
     if (verify && pendingLogin?.notificationUrl) {
       // 2FA ticket verification
-      const { deviceId, cookies, savedRegion, verifyType, notificationUrl } = pendingLogin;
+      const { deviceId, cookies, savedRegion, verifyType, notificationUrl, context } = pendingLogin;
       const identitySession = cookies.identity_session || '';
       const endpoint = verifyType === 'phone' ? 'verifyPhone' : 'verifyEmail';
       const flag = verifyType === 'phone' ? '4' : '8';
@@ -183,6 +183,7 @@ export function createXiaomiCloudPtz({ dataDir }) {
           body: new URLSearchParams({
             _flag: flag,
             _json: 'true',
+            context: context || '',
             ticket: verify,
             trust: 'true',
             _dc: String(Date.now()),
@@ -294,6 +295,9 @@ export function createXiaomiCloudPtz({ dataDir }) {
     }
 
     if (d2.notificationUrl) {
+      const notifUrlObj = new URL(d2.notificationUrl);
+      const context = notifUrlObj.searchParams.get('context') || '';
+
       // Step 2a: Follow notificationUrl to obtain identity_session cookie
       const notifRes = await fetch(d2.notificationUrl, {
         redirect: 'manual',
@@ -307,10 +311,16 @@ export function createXiaomiCloudPtz({ dataDir }) {
 
       // Step 2b: Query available 2FA options & trigger sendEmailTicket / sendPhoneTicket
       const listRes = await fetch(
-        `https://account.xiaomi.com/identity/list?sid=xiaomiio&_json=true&_dc=${Date.now()}`,
+        `https://account.xiaomi.com/identity/list?${new URLSearchParams({
+          sid: 'xiaomiio',
+          context,
+          _json: 'true',
+          _dc: String(Date.now()),
+        })}`,
         {
           headers: {
             'User-Agent': USER_AGENT,
+            Referer: d2.notificationUrl,
             Cookie: `identity_session=${identitySession}; deviceId=${ctx.deviceId}`,
           },
         }
@@ -333,6 +343,7 @@ export function createXiaomiCloudPtz({ dataDir }) {
           },
           body: new URLSearchParams({
             _flag: flag,
+            context,
             retry: '0',
             icode: '',
             _json: 'true',
@@ -350,6 +361,7 @@ export function createXiaomiCloudPtz({ dataDir }) {
         ...ctx,
         cookies: notifCookies,
         notificationUrl: d2.notificationUrl,
+        context,
         userId: d2.userId,
         ssecurity: d2.ssecurity,
         verifyType: useEmail ? 'email' : 'phone',
