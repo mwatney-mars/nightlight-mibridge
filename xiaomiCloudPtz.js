@@ -195,33 +195,76 @@ export function createXiaomiCloudPtz({ dataDir }) {
       if (tData.code !== 0 || !tData.location) {
         return { step: 'verify', error: tData.desc || 'Invalid 2FA code' };
       }
-      const finRes = await fetch(tData.location, {
-        redirect: 'manual',
-        headers: { 'User-Agent': USER_AGENT },
-      });
-      const finLoc = finRes.headers.get('location') || '';
-      if (!finLoc) throw new Error('2FA finish did not redirect to STS');
-      // Re-run serviceLoginAuth2 or follow location
-      const step2 = await fetch(finLoc, {
-        redirect: 'manual',
-        headers: { 'User-Agent': USER_AGENT },
-      });
-      const s2Loc = step2.headers.get('location') || finLoc;
-      const s2Cookies = extractCookies(step2);
-      if (s2Cookies.serviceToken) {
-        save({
-          userId: String(pendingLogin.userId || s2Cookies.userId || ''),
-          ssecurity: pendingLogin.ssecurity,
-          serviceToken: s2Cookies.serviceToken,
-          region: savedRegion,
+
+      const followAuthChain = async (startUrl, followSkip = true) => {
+        let url = startUrl;
+        let jar = {};
+        let foundSsecurity = '';
+        for (let hop = 0; hop < 10; hop++) {
+          const r = await fetch(url, {
+            redirect: 'manual',
+            headers: {
+              'User-Agent': USER_AGENT,
+              Cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; '),
+            },
+          });
+          jar = { ...jar, ...extractCookies(r) };
+          const pragma = r.headers.get('extension-pragma');
+          if (pragma) {
+            try {
+              const p = JSON.parse(pragma);
+              if (p.ssecurity) foundSsecurity = p.ssecurity;
+            } catch {}
+          }
+          const loc = r.headers.get('location');
+          if (!loc) break;
+          url = new URL(loc, url).toString();
+        }
+        const finalUrl = new URL(url);
+        const skipUrl = finalUrl.searchParams.get('skipUrl');
+        if (followSkip && skipUrl) {
+          const next = await followAuthChain(new URL(skipUrl, finalUrl).toString(), false);
+          return {
+            jar: { ...jar, ...next.jar },
+            ssecurity: next.ssecurity || foundSsecurity,
+          };
+        }
+        return { jar, ssecurity: foundSsecurity };
+      };
+
+      let { jar, ssecurity } = await followAuthChain(tData.location);
+      let userId = jar.userId || pendingLogin.userId || '';
+      let passToken = jar.passToken || '';
+      let serviceToken = jar.serviceToken || '';
+
+      if ((!serviceToken || !ssecurity) && userId && passToken) {
+        const tokRes = await fetch('https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=xiaomiio', {
+          headers: {
+            'User-Agent': USER_AGENT,
+            Cookie: `userId=${userId}; passToken=${passToken}`,
+          },
         });
-        pendingLogin = null;
-        return { ok: true, userId: session.userId, region: savedRegion };
+        const tokData = parseXiaomiJson(await tokRes.text());
+        if (tokData.ssecurity) ssecurity = tokData.ssecurity;
+        if (tokData.location) {
+          const sts = await followAuthChain(tokData.location, false);
+          if (sts.jar.serviceToken) serviceToken = sts.jar.serviceToken;
+          if (sts.ssecurity) ssecurity = sts.ssecurity;
+        }
       }
-      if (s2Loc && pendingLogin.ssecurity) {
-        return finishSts(s2Loc, pendingLogin.ssecurity, pendingLogin.userId, savedRegion);
+
+      if (!serviceToken || !ssecurity || !userId) {
+        throw new Error(`Could not complete 2FA STS flow (userId=${!!userId}, ssecurity=${!!ssecurity}, serviceToken=${!!serviceToken})`);
       }
-      throw new Error('Could not complete 2FA STS flow');
+
+      save({
+        userId: String(userId),
+        ssecurity,
+        serviceToken,
+        region: savedRegion,
+      });
+      pendingLogin = null;
+      return { ok: true, userId: String(userId), region: savedRegion };
     }
 
     // Step 1: GET serviceLogin to obtain _sign and qs
