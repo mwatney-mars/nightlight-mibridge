@@ -166,10 +166,10 @@ export function createXiaomiCloudPtz({ dataDir }) {
 
     if (verify && pendingLogin?.notificationUrl) {
       // 2FA ticket verification
-      const { deviceId, cookies, savedRegion, verifyType, notificationUrl, context } = pendingLogin;
-      const identitySession = cookies.identity_session || '';
+      const { cookies, savedRegion, verifyType, notificationUrl, context } = pendingLogin;
       const endpoint = verifyType === 'phone' ? 'verifyPhone' : 'verifyEmail';
       const flag = verifyType === 'phone' ? '4' : '8';
+      const cookieHeader = Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ');
       const ticketRes = await fetch(
         `https://account.xiaomi.com/identity/auth/${endpoint}`,
         {
@@ -178,10 +178,11 @@ export function createXiaomiCloudPtz({ dataDir }) {
             'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': USER_AGENT,
             Referer: notificationUrl,
-            Cookie: `identity_session=${identitySession}; deviceId=${deviceId}`,
+            Cookie: cookieHeader,
           },
           body: new URLSearchParams({
             _flag: flag,
+            sid: 'xiaomiio',
             _json: 'true',
             context: context || '',
             ticket: verify,
@@ -306,8 +307,8 @@ export function createXiaomiCloudPtz({ dataDir }) {
           Cookie: Object.entries(ctx.cookies).map(([k, v]) => `${k}=${v}`).join('; '),
         },
       });
-      const notifCookies = { ...ctx.cookies, ...extractCookies(notifRes) };
-      const identitySession = notifCookies.identity_session || '';
+      const notifCookies = { ...ctx.cookies, ...extractCookies(notifRes), deviceId: ctx.deviceId };
+      const cookieHeader = Object.entries(notifCookies).map(([k, v]) => `${k}=${v}`).join('; ');
 
       // Step 2b: Query available 2FA options & trigger sendEmailTicket / sendPhoneTicket
       const listRes = await fetch(
@@ -321,7 +322,7 @@ export function createXiaomiCloudPtz({ dataDir }) {
           headers: {
             'User-Agent': USER_AGENT,
             Referer: d2.notificationUrl,
-            Cookie: `identity_session=${identitySession}; deviceId=${ctx.deviceId}`,
+            Cookie: cookieHeader,
           },
         }
       );
@@ -339,10 +340,11 @@ export function createXiaomiCloudPtz({ dataDir }) {
             'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': USER_AGENT,
             Referer: d2.notificationUrl,
-            Cookie: `identity_session=${identitySession}; deviceId=${ctx.deviceId}`,
+            Cookie: cookieHeader,
           },
           body: new URLSearchParams({
             _flag: flag,
+            sid: 'xiaomiio',
             context,
             retry: '0',
             icode: '',
