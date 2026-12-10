@@ -4,8 +4,7 @@ import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
-import { createOnvifBridge } from './onvifBridge.js';
-import { createXiaomiCloudPtz } from './xiaomiCloudPtz.js';
+import { createOnvifBridge, mapPanTiltToDirection } from './onvifBridge.js';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -195,14 +194,9 @@ const spawnGo2rtc = () => {
 // Spawn go2rtc on boot
 spawnGo2rtc();
 
-// Initialize Xiaomi Cloud PTZ controller
-const xiaomiPtz = createXiaomiCloudPtz({ dataDir });
-
 // Start ONVIF bridge for Nightlight / NVR auto-discovery and Fetch from ONVIF
 const onvifBridge = createOnvifBridge({
   go2rtcUrl: `http://127.0.0.1:${GO2RTC_PORT}`,
-  onPtzCommand: (cmd) => xiaomiPtz.moveCamera(cmd),
-  isPtzReady: () => xiaomiPtz.getStatus().configured,
 });
 onvifBridge.start();
 
@@ -395,36 +389,23 @@ app.put('/api/streams', async (req, res) => {
 
 // Nightlight RTSP & ONVIF connection info endpoint
 app.get('/api/nightlight', (req, res) => {
-  res.json({
-    ...onvifBridge.getStatus(req.headers.host),
-    ptz: xiaomiPtz.getStatus(),
-  });
+  res.json(onvifBridge.getStatus(req.headers.host));
 });
 
-// Xiaomi Cloud PTZ auth & test endpoints
-app.get('/api/ptz/status', (req, res) => {
-  res.json(xiaomiPtz.getStatus());
-});
-
-app.post('/api/ptz/login', jsonParser, async (req, res) => {
-  try {
-    const result = await xiaomiPtz.login(req.body || {});
-    res.json(result);
-  } catch (err) {
-    res.status(400).json({ error: err.message || 'PTZ login failed' });
-  }
-});
-
-app.post('/api/ptz/logout', (req, res) => {
-  xiaomiPtz.logout();
-  res.json({ ok: true });
-});
-
+// Direct Xiaomi MISS P2P PTZ endpoint via go2rtc
 app.post('/api/ptz/move', jsonParser, async (req, res) => {
   try {
-    const { did, region, pan = 0, tilt = 0, mode = 'relative' } = req.body || {};
-    const result = await xiaomiPtz.moveCamera({ did, region, pan, tilt, mode });
-    res.json({ ok: true, result });
+    const { src, pan = 0, tilt = 0, mode = 'relative' } = req.body || {};
+    if (!src) return res.status(400).json({ error: 'Missing stream src' });
+    const direction = mapPanTiltToDirection(pan, tilt, mode);
+    const duration = direction === 'stop' ? '' : `&duration=${mode === 'continuous' ? 1500 : 300}`;
+    const r = await fetch(
+      `http://127.0.0.1:${GO2RTC_PORT}/api/xiaomi/ptz?src=${encodeURIComponent(src)}&direction=${direction}${duration}`,
+      { method: 'POST' }
+    );
+    const txt = await r.text();
+    if (!r.ok) return res.status(r.status).json({ error: txt || 'PTZ move failed' });
+    res.json({ ok: true, result: JSON.parse(txt) });
   } catch (err) {
     res.status(500).json({ error: err.message || 'PTZ move failed' });
   }

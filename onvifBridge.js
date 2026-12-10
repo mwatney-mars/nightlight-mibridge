@@ -299,7 +299,7 @@ function buildOnvifXmlResponse({ action, streamName, host, port, rtspPort, ptzEn
 }
 
 function extractXiaomiMeta(streamsMap, streamName) {
-  const candidates = [streamName, `${streamName}_raw`];
+  const candidates = [`${streamName}_raw`, streamName];
   for (const key of candidates) {
     const entry = streamsMap?.[key];
     const producers = Array.isArray(entry?.producers) ? entry.producers : [];
@@ -311,14 +311,25 @@ function extractXiaomiMeta(streamsMap, streamName) {
           const did = u.searchParams.get('did') || null;
           const model = u.searchParams.get('model') || null;
           const region = u.password || 'de';
-          if (did) return { did, model, region };
+          return { rawStreamName: key, did, model, region };
         } catch {
-          // ignore malformed url
+          return { rawStreamName: key, did: null, model: null, region: 'de' };
         }
       }
     }
   }
   return null;
+}
+
+export function mapPanTiltToDirection(pan = 0, tilt = 0, mode = 'relative') {
+  if (mode === 'stop') return 'stop';
+  if (Math.abs(pan) >= Math.abs(tilt) && Math.abs(pan) > 0) {
+    return pan > 0 ? 'right' : 'left';
+  }
+  if (Math.abs(tilt) > 0) {
+    return tilt > 0 ? 'up' : 'down';
+  }
+  return 'stop';
 }
 
 export function createOnvifBridge({
@@ -327,8 +338,6 @@ export function createOnvifBridge({
   onvifBasePort = DEFAULT_ONVIF_BASE_PORT,
   enabled = ONVIF_ENABLED,
   discoveryEnabled = WS_DISCOVERY_ENABLED,
-  onPtzCommand = null,
-  isPtzReady = () => false,
 } = {}) {
   // Map<streamName, { port, server, meta }>
   const streamServers = new Map();
@@ -370,22 +379,19 @@ export function createOnvifBridge({
         const action = detectAction(body);
         const { host } = parseHostHeader(req.headers.host, port);
         const currentMeta = streamServers.get(streamName)?.meta;
-        const ptzEnabled = !!(onPtzCommand && currentMeta?.did && isPtzReady());
+        const ptzEnabled = !!currentMeta?.rawStreamName;
 
         if (ptzEnabled && (action === 'RelativeMove' || action === 'ContinuousMove' || action === 'Stop')) {
           const { pan, tilt } = action === 'Stop' ? { pan: 0, tilt: 0 } : parsePanTilt(body);
           const mode = action === 'Stop' ? 'stop' : action === 'ContinuousMove' ? 'continuous' : 'relative';
-          Promise.resolve(
-            onPtzCommand({
-              streamName,
-              did: currentMeta.did,
-              region: currentMeta.region,
-              model: currentMeta.model,
-              pan,
-              tilt,
-              mode,
+          const direction = mapPanTiltToDirection(pan, tilt, mode);
+          const duration = direction === 'stop' ? '' : `&duration=${mode === 'continuous' ? 1500 : 300}`;
+          const ptzUrl = `${go2rtcUrl}/api/xiaomi/ptz?src=${encodeURIComponent(currentMeta.rawStreamName)}&direction=${direction}${duration}`;
+          fetch(ptzUrl, { method: 'POST' })
+            .then(async (r) => {
+              if (!r.ok) console.warn(`[ONVIF-PTZ] ${action} (${direction}) HTTP ${r.status}: ${await r.text()}`);
             })
-          ).catch((err) => console.warn(`[ONVIF-PTZ] ${action} failed for "${streamName}":`, err.message));
+            .catch((err) => console.warn(`[ONVIF-PTZ] ${action} failed for "${streamName}":`, err.message));
         }
 
         const { status, xml } = buildOnvifXmlResponse({
@@ -548,7 +554,8 @@ export function createOnvifBridge({
       onvifUrl: `http://${host}:${port}/onvif/device_service`,
       did: meta?.did || null,
       region: meta?.region || null,
-      ptzEnabled: !!(onPtzCommand && meta?.did && isPtzReady()),
+      rawStreamName: meta?.rawStreamName || null,
+      ptzEnabled: !!meta?.rawStreamName,
     }));
     return {
       rtspPort,
