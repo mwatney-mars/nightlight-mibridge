@@ -6,6 +6,7 @@ import os from 'os';
 const DEFAULT_GO2RTC_URL = 'http://127.0.0.1:1984';
 const DEFAULT_RTSP_PORT = Number(process.env.RTSP_PORT) || 8554;
 const DEFAULT_ONVIF_BASE_PORT = Number(process.env.ONVIF_BASE_PORT) || 8901;
+const DEFAULT_PTZ_STEP_MS = Number(process.env.PTZ_STEP_MS) || 80;
 const ONVIF_ENABLED = process.env.ONVIF_ENABLED !== 'false';
 const WS_DISCOVERY_ENABLED = process.env.ONVIF_DISCOVERY !== 'false';
 
@@ -385,7 +386,7 @@ export function createOnvifBridge({
           const { pan, tilt } = action === 'Stop' ? { pan: 0, tilt: 0 } : parsePanTilt(body);
           const mode = action === 'Stop' ? 'stop' : action === 'ContinuousMove' ? 'continuous' : 'relative';
           const direction = mapPanTiltToDirection(pan, tilt, mode);
-          const duration = direction === 'stop' ? '' : `&duration=${mode === 'continuous' ? 1500 : 300}`;
+          const duration = direction === 'stop' ? '' : `&duration=${mode === 'continuous' ? 1500 : DEFAULT_PTZ_STEP_MS}`;
           const ptzUrl = `${go2rtcUrl}/api/xiaomi/ptz?src=${encodeURIComponent(currentMeta.rawStreamName)}&direction=${direction}${duration}`;
           fetch(ptzUrl, { method: 'POST' })
             .then(async (r) => {

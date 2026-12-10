@@ -451,8 +451,9 @@ app.post('/api/ptz/move', jsonParser, async (req, res) => {
   try {
     const { src, pan = 0, tilt = 0, mode = 'relative' } = req.body || {};
     if (!src) return res.status(400).json({ error: 'Missing stream src' });
+    const stepMs = Number(process.env.PTZ_STEP_MS) || 80;
     const direction = mapPanTiltToDirection(pan, tilt, mode);
-    const duration = direction === 'stop' ? '' : `&duration=${mode === 'continuous' ? 1500 : 300}`;
+    const duration = direction === 'stop' ? '' : `&duration=${mode === 'continuous' ? 1500 : stepMs}`;
     const r = await fetch(
       `http://127.0.0.1:${GO2RTC_PORT}/api/xiaomi/ptz?src=${encodeURIComponent(src)}&direction=${direction}${duration}`,
       { method: 'POST' }
