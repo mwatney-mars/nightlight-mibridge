@@ -357,6 +357,59 @@ app.post('/api/xiaomi/logout', jsonParser, (req, res) => {
   }
 });
 
+// Persist stream updates to go2rtc.yaml so streams survive container restarts
+const persistStreamInYaml = (name, src) => {
+  try {
+    const content = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : 'streams: {}\n';
+    const lines = content.split('\n');
+    const out = [];
+    let insideStreams = false;
+    let hasStreams = false;
+    let replaced = false;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('streams:')) {
+        insideStreams = true;
+        hasStreams = true;
+        out.push('streams:');
+        continue;
+      }
+      if (insideStreams) {
+        if (trimmed && !line.startsWith(' ') && !line.startsWith('\t')) {
+          if (!replaced && src !== null) {
+            out.push(`  "${name}": "${src}"`);
+            replaced = true;
+          }
+          insideStreams = false;
+        } else if (
+          trimmed.startsWith(`"${name}":`) ||
+          trimmed.startsWith(`'${name}':`) ||
+          trimmed.startsWith(`${name}:`)
+        ) {
+          if (src !== null) {
+            out.push(`  "${name}": "${src}"`);
+            replaced = true;
+          }
+          continue;
+        }
+      }
+      out.push(line);
+    }
+
+    if (!hasStreams && src !== null) {
+      out.unshift(`  "${name}": "${src}"`);
+      out.unshift('streams:');
+    } else if (insideStreams && !replaced && src !== null) {
+      out.push(`  "${name}": "${src}"`);
+    }
+
+    fs.writeFileSync(configPath, out.join('\n'));
+  } catch (err) {
+    console.warn('[MiCameraPro] Could not persist stream to go2rtc.yaml:', err.message);
+  }
+};
+
 // Intercept PUT /api/streams requests and proxy to go2rtc, capturing the empty body YAML parser error
 app.put('/api/streams', async (req, res) => {
   const { name, src } = req.query;
@@ -375,6 +428,7 @@ app.put('/api/streams', async (req, res) => {
 
     if (upstreamRes.ok || (upstreamRes.status === 400 && text.includes('yaml: line 1'))) {
       console.log(`[MiCameraPro] Stream "${name}" registered successfully.`);
+      persistStreamInYaml(name, src);
       onvifBridge.syncStreams();
       return res.status(200).json({ success: true });
     } else {
@@ -414,6 +468,8 @@ app.post('/api/ptz/move', jsonParser, async (req, res) => {
 // Restore prefixes stripped by Express mount points before forwarding to go2rtc
 app.use('/api', (req, res, next) => {
   if (req.path === '/streams' && req.method === 'DELETE') {
+    const delSrc = req.query.src;
+    if (delSrc) persistStreamInYaml(String(delSrc), null);
     res.on('finish', () => setTimeout(() => onvifBridge.syncStreams(), 300));
   }
   req.url = '/api' + req.url;

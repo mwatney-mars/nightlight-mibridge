@@ -1,3 +1,10 @@
+# Stage 0: Build go2rtc from SincereXIA/xiaomi-onvif main (includes auto-lease MISS P2P PTZ)
+FROM golang:alpine AS go2rtc-builder
+RUN apk add --no-cache git && \
+    git clone --depth 1 https://github.com/SincereXIA/xiaomi-onvif.git /src && \
+    cd /src && \
+    CGO_ENABLED=0 go build -ldflags "-s -w" -trimpath -o /go2rtc .
+
 # Stage 1: Build the Vite production frontend
 FROM node:20-alpine AS builder
 WORKDIR /app
@@ -22,7 +29,7 @@ COPY server.js onvifBridge.js ./
 COPY --from=builder /app/dist ./dist
 
 # Copy the statically-linked go2rtc binary and ensure executable permissions
-COPY go2rtc ./go2rtc
+COPY --from=go2rtc-builder /go2rtc ./go2rtc
 RUN chmod +x go2rtc
 
 # Expose application, RTSP, and ONVIF bridge ports
